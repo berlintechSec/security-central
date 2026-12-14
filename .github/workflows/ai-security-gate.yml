@@ -1,0 +1,82 @@
+name: Central AI DevSecOps Reviewer
+
+on:
+  workflow_call:
+    secrets:
+      GEMINI_API_KEY:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  ai-security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate AI Fix & Commands
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          git diff origin/${{ github.base_ref }}...HEAD > pr_diff.txt
+
+          python3 - << 'PYEOF'
+          import os, json, urllib.request
+
+          with open("pr_diff.txt", "r") as f:
+              diff = f.read()[:15000]
+
+          prompt = f"""You are a Principal Cloud Network & DevSecOps Security Architect specializing in AWS/Azure/GCP VPC networking, CIDR subnetting, DNS/IPAM (Infoblox/NetBox), Terraform, Ansible, Docker, Kubernetes, and CI/CD security.
+
+          STRICT RULES:
+          - Audit ONLY the changed lines in the Git diff below.
+          - Do NOT rewrite unrelated code, do NOT invent fake variables, and do NOT give generic advice.
+          - Focus on: open firewall/security group ports (0.0.0.0/0), overlapping or oversized CIDRs, public IP exposure on backend resources, DNS security risks, wildcard IAM (*), hardcoded secrets, and unencrypted storage.
+
+          For each real issue found, output ONLY:
+          1. **Risk:** 1-2 sentences explaining the exact network or security exploit.
+          2. **Exact Fix:** Minimal, drop-in replacement code matching the user's exact variable names.
+          3. **Verification Commands:** Exact CLI commands to validate and test the fix.
+
+          If the code is clean and secure, reply ONLY: "DevSecOps & Network Audit Passed."
+
+          Git Diff:
+          {diff}
+          """
+
+          g_host = "generativelanguage" + ".googleapis.com"
+          g_key = os.environ["GEMINI_API_KEY"]
+          url = f"https://{g_host}/v1beta/models/gemini-2.5-flash:generateContent?key={g_key}"
+
+          payload = json.dumps({
+              "contents": [{"parts": [{"text": prompt}]}],
+              "generationConfig": {"temperature": 0.1}
+          }).encode("utf-8")
+
+          req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+
+          with urllib.request.urlopen(req) as resp:
+              result = json.loads(resp.read().decode("utf-8"))
+              review = result["candidates"][0]["content"]["parts"][0]["text"]
+
+          gh_host = "api" + ".github.com"
+          repo = os.environ["REPO"]
+          pr_num = os.environ["PR_NUMBER"]
+          comment_url = f"https://{gh_host}/repos/{repo}/issues/{pr_num}/comments"
+
+          comment_data = json.dumps({"body": f"## Automated Network & DevSecOps Audit\n\n{review}"}).encode("utf-8")
+          comment_req = urllib.request.Request(comment_url, data=comment_data, headers={
+              "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/json"
+          })
+          urllib.request.urlopen(comment_req)
+          PYEOF
