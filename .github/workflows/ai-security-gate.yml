@@ -29,10 +29,28 @@ jobs:
           git diff origin/${{ github.base_ref }}...HEAD > pr_diff.txt
 
           python3 - << 'PYEOF'
-          import os, json, urllib.request
+          import os, json, urllib.request, urllib.error
+
+          g_key = os.environ.get("GEMINI_API_KEY", "").strip()
+          if not g_key:
+              raise RuntimeError("GEMINI_API_KEY secret is empty! Check Organization Secrets -> Public repositories.")
 
           with open("pr_diff.txt", "r") as f:
               diff = f.read()[:15000]
+
+          g_host = "generativelanguage" + ".googleapis.com"
+
+          # Auto-detect available Gemini Flash model for this API key
+          models_url = f"https://{g_host}/v1beta/models?key={g_key}"
+          with urllib.request.urlopen(models_url) as m_resp:
+              models_data = json.loads(m_resp.read().decode("utf-8"))
+
+          flash_models = [
+              m["name"] for m in models_data.get("models", [])
+              if "flash" in m["name"] and "generateContent" in m.get("supportedGenerationMethods", [])
+          ]
+          chosen_model = flash_models[0] if flash_models else "models/gemini-2.0-flash"
+          print(f"Using Gemini model: {chosen_model}")
 
           prompt = f"""You are a Principal Cloud Network & DevSecOps Security Architect specializing in AWS/Azure/GCP VPC networking, CIDR subnetting, DNS/IPAM (Infoblox/NetBox), Terraform, Ansible, Docker, Kubernetes, and CI/CD security.
 
@@ -52,10 +70,7 @@ jobs:
           {diff}
           """
 
-          g_host = "generativelanguage" + ".googleapis.com"
-          g_key = os.environ["GEMINI_API_KEY"]
-          url = f"https://{g_host}/v1beta/models/gemini-2.5-flash:generateContent?key={g_key}"
-
+          url = f"https://{g_host}/v1beta/{chosen_model}:generateContent?key={g_key}"
           payload = json.dumps({
               "contents": [{"parts": [{"text": prompt}]}],
               "generationConfig": {"temperature": 0.1}
@@ -63,9 +78,13 @@ jobs:
 
           req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
 
-          with urllib.request.urlopen(req) as resp:
-              result = json.loads(resp.read().decode("utf-8"))
-              review = result["candidates"][0]["content"]["parts"][0]["text"]
+          try:
+              with urllib.request.urlopen(req) as resp:
+                  result = json.loads(resp.read().decode("utf-8"))
+                  review = result["candidates"][0]["content"]["parts"][0]["text"]
+          except urllib.error.HTTPError as e:
+              print("Gemini API Error:", e.code, e.read().decode("utf-8"))
+              raise
 
           gh_host = "api" + ".github.com"
           repo = os.environ["REPO"]
