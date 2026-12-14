@@ -47,7 +47,7 @@ jobs:
 
           flash_models = [
               m["name"] for m in models_data.get("models", [])
-              if "flash" in m["name"] and "generateContent" in m.get("supportedGenerationMethods", [])
+              if "flash" in m["name"] and not any(x in m["name"] for x in ["tts", "image", "audio", "lite"]) and "generateContent" in m.get("supportedGenerationMethods", [])
           ]
           chosen_model = flash_models[0] if flash_models else "models/gemini-2.0-flash"
           print(f"Using Gemini model: {chosen_model}")
